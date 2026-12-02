@@ -672,6 +672,7 @@ function OrderMemoSection({
   // Live Total Number Tween
   const [displayedTotal, setDisplayedTotal] = useState(total)
   const totalTweenRef = useRef({ val: total })
+  const submittingRef = useRef(false)
 
   useEffect(() => {
     const obj = totalTweenRef.current
@@ -792,6 +793,7 @@ function OrderMemoSection({
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submittingRef.current || loading) return
     setOrderErr('')
 
     if (!hasItems) {
@@ -819,66 +821,74 @@ function OrderMemoSection({
       return
     }
 
+    submittingRef.current = true
     beginCheckoutRef.current?.()
     setLoading(true)
 
-    const orderId = 'MG-' + Date.now().toString(36).toUpperCase()
-    const clientIp = await fetchClientIp()
+    try {
+      const orderId = 'MG-' + Date.now().toString(36).toUpperCase()
+      const clientIp = await fetchClientIp()
 
-    const itemsPayload = []
-    const summaryParts = []
+      const itemsPayload = []
+      const summaryParts = []
 
-    selectedEntries.forEach(({ opt, qty }) => {
-      itemsPayload.push({
-        id: opt.id,
-        name: opt.label,
-        price: opt.price,
-        quantity: qty,
-        unit: opt.unit,
-        total: opt.price * qty
+      selectedEntries.forEach(({ opt, qty }) => {
+        itemsPayload.push({
+          id: opt.id,
+          name: opt.label,
+          price: opt.price,
+          quantity: qty,
+          unit: opt.unit,
+          total: opt.price * qty
+        })
+        summaryParts.push(`${opt.label} (${toBn(qty)} ${opt.unit})`)
       })
-      summaryParts.push(`${opt.label} (${toBn(qty)} ${opt.unit})`)
-    })
 
-    const formattedProductName = summaryParts.join(' + ')
-    const primaryUnit = 'প্যাকেজ'
-    const primaryPkgId = selectedEntries[0]?.opt.id || orderOptions[0].id
+      const formattedProductName = summaryParts.join(' + ')
+      const primaryUnit = 'প্যাকেজ'
+      const primaryPkgId = selectedEntries[0]?.opt.id || orderOptions[0].id
 
-    const orderPayload = {
-      order_id: orderId,
-      name: form.name.trim(),
-      phone: normalizedPhone,
-      address: form.address.trim(),
-      package_id: primaryPkgId,
-      product_name: formattedProductName,
-      package_name: formattedProductName,
-      quantity: totalCount,
-      unit: primaryUnit,
-      unit_price: totalCount > 0 ? Math.round(subtotal / totalCount) : subtotal,
-      subtotal: subtotal,
-      delivery_charge: delivery,
-      delivery_fee: delivery,
-      total_price: total,
-      ip_address: clientIp,
-      items: itemsPayload,
-      status: 'pending'
-    }
-
-    const result = await submitOrder(orderPayload)
-    setLoading(false)
-
-    if (result.success) {
-      if (refreshAll) {
-        try { refreshAll() } catch (err) { /* silent */ }
+      const orderPayload = {
+        order_id: orderId,
+        name: form.name.trim(),
+        phone: normalizedPhone,
+        address: form.address.trim(),
+        package_id: primaryPkgId,
+        product_name: formattedProductName,
+        package_name: formattedProductName,
+        quantity: totalCount,
+        unit: primaryUnit,
+        unit_price: totalCount > 0 ? Math.round(subtotal / totalCount) : subtotal,
+        subtotal: subtotal,
+        delivery_charge: delivery,
+        delivery_fee: delivery,
+        total_price: total,
+        ip_address: clientIp,
+        items: itemsPayload,
+        status: 'pending'
       }
-      setForm({ name: '', phone: '', address: '' })
-      if (onOrderSuccess) {
-        onOrderSuccess(orderPayload)
+
+      const result = await submitOrder(orderPayload)
+      setLoading(false)
+
+      if (result.success) {
+        if (refreshAll) {
+          try { refreshAll() } catch (err) { /* silent */ }
+        }
+        setForm({ name: '', phone: '', address: '' })
+        if (onOrderSuccess) {
+          onOrderSuccess(orderPayload)
+        } else {
+          setDone(true)
+        }
       } else {
-        setDone(true)
+        submittingRef.current = false
+        setOrderErr(result.error || 'অর্ডার করতে সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।')
       }
-    } else {
-      setOrderErr(result.error || 'অর্ডার করতে সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।')
+    } catch (submitErr) {
+      setLoading(false)
+      submittingRef.current = false
+      setOrderErr(submitErr?.message || 'অর্ডার করতে সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।')
     }
   }
 

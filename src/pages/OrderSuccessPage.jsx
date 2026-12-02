@@ -9,7 +9,9 @@ import { trackPurchase, trackMessageAction } from '../lib/tracking';
 export default function OrderSuccessPage({ order, onReturnHome }) {
   const { siteSettings } = useCms();
   const [copied, setCopied] = useState(false);
-  const trackedRef = useRef(false);
+  const trackedOrderIdRef = useRef(null);
+  const siteSettingsRef = useRef(siteSettings);
+  siteSettingsRef.current = siteSettings;
 
   // Success stamp animation runs once on mount with fromTo
   useEffect(() => {
@@ -45,12 +47,13 @@ export default function OrderSuccessPage({ order, onReturnHome }) {
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    // Ensure dataLayer & pixels fire purchase event exactly once per order
-    if (order && !trackedRef.current) {
-      trackedRef.current = true;
-      trackPurchase({ order, siteSettings });
+    // Ensure dataLayer & pixels fire purchase event strictly once per order_id
+    const currentOrderId = order?.order_id ? String(order.order_id).trim() : null;
+    if (order && currentOrderId && trackedOrderIdRef.current !== currentOrderId) {
+      trackedOrderIdRef.current = currentOrderId;
+      trackPurchase({ order, siteSettings: siteSettingsRef.current });
     }
-  }, [order, siteSettings]);
+  }, [order?.order_id]);
 
   // Clean date formatting
   const formattedDate = new Intl.DateTimeFormat('bn-BD', {

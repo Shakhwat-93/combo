@@ -39,22 +39,30 @@ function formatPhoneE164(phone) {
 
 // --- Idempotent Exactly-Once Tracking Registry ---
 const TRACKED_PURCHASES_KEY = 'mg_tracked_purchase_orders';
+const LAST_PURCHASE_FP_KEY = 'mg_last_purchase_fp';
+const PURCHASE_BURST_GUARD_MS = 15000;
 const inMemoryTrackedOrders = new Set();
 let lastMessageTrackedTime = 0;
 const MESSAGE_ACTION_DEBOUNCE_MS = 1500;
 
 function getTrackedOrders() {
   if (typeof window === 'undefined') return inMemoryTrackedOrders;
-  try {
-    const raw = sessionStorage.getItem(TRACKED_PURCHASES_KEY);
-    if (raw) {
-      const list = JSON.parse(raw);
-      if (Array.isArray(list)) {
-        list.forEach((id) => inMemoryTrackedOrders.add(String(id)));
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null
+  ]) {
+    if (!store) continue;
+    try {
+      const raw = store.getItem(TRACKED_PURCHASES_KEY);
+      if (raw) {
+        const list = JSON.parse(raw);
+        if (Array.isArray(list)) {
+          list.forEach((id) => inMemoryTrackedOrders.add(String(id)));
+        }
       }
+    } catch (e) {
+      // storage unavailable or quota exceeded
     }
-  } catch (e) {
-    // sessionStorage unavailable or quota exceeded
   }
   return inMemoryTrackedOrders;
 }
@@ -68,14 +76,79 @@ export function markOrderTracked(orderId) {
   if (!orderId) return;
   const strId = String(orderId).trim();
   inMemoryTrackedOrders.add(strId);
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      const arr = Array.from(inMemoryTrackedOrders).slice(-50);
-      sessionStorage.setItem(TRACKED_PURCHASES_KEY, JSON.stringify(arr));
+  const arr = Array.from(inMemoryTrackedOrders).slice(-50);
+  for (const store of [
+    typeof sessionStorage !== 'undefined' ? sessionStorage : null,
+    typeof localStorage !== 'undefined' ? localStorage : null
+  ]) {
+    if (!store) continue;
+    try {
+      store.setItem(TRACKED_PURCHASES_KEY, JSON.stringify(arr));
+    } catch (e) {
+      // ignore
     }
+  }
+}
+
+function isDuplicatePurchaseBurst(phone, totalVal) {
+  if (typeof window === 'undefined') return false;
+  const fp = `${formatPhoneE164(phone || '')}|${Number(totalVal || 0)}`;
+  const now = Date.now();
+  try {
+    const raw = sessionStorage.getItem(LAST_PURCHASE_FP_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.fp === fp && now - Number(parsed.ts || 0) < PURCHASE_BURST_GUARD_MS) {
+        return true;
+      }
+    }
+    sessionStorage.setItem(LAST_PURCHASE_FP_KEY, JSON.stringify({ fp, ts: now }));
   } catch (e) {
     // ignore
   }
+  return false;
+}
+
+// Disable Meta Pixel Automatic Events (inferredEvents / autoConfig) without loading a second fbevents.js
+// This prevents Meta from auto-inferring a duplicate Purchase on form submit button click / #success
+// when GTM already fires the official Purchase event.
+const GTM_META_PIXEL_IDS = ['829505253122354'];
+
+function disableMetaAutoConfigOnce() {
+  if (typeof window === 'undefined') return;
+  const applyDisable = () => {
+    if (typeof window.fbq !== 'function') return false;
+    try {
+      const ids = new Set(GTM_META_PIXEL_IDS);
+      const state = typeof window.fbq.getState === 'function' ? window.fbq.getState() : null;
+      if (state?.pixels && Array.isArray(state.pixels)) {
+        state.pixels.forEach((p) => {
+          if (p?.id) ids.add(String(p.id));
+        });
+      }
+      ids.forEach((pid) => {
+        window.fbq('set', 'autoConfig', false, pid);
+      });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  if (applyDisable()) return;
+  // Poll briefly until GTM initializes window.fbq, then disable autoConfig and stop
+  let attempts = 0;
+  const timer = window.setInterval(() => {
+    attempts += 1;
+    if (applyDisable() || attempts >= 20) {
+      window.clearInterval(timer);
+    }
+  }, 300);
+}
+
+if (typeof window !== 'undefined' && !window.__mg_autoconfig_guard_started) {
+  window.__mg_autoconfig_guard_started = true;
+  disableMetaAutoConfigOnce();
 }
 
 // Helper: detect whether Google Tag Manager is present/active on the page.
@@ -573,6 +646,12 @@ export async function trackPurchase({ order, siteSettings }) {
   markOrderTracked(eventId);
 
   const totalVal = parseFloat(order.total_price || order.total || 0);
+
+  // Burst Guard: Prevent duplicate Purchase within 15s for the exact same phone + total
+  if (isDuplicatePurchaseBurst(order.phone, totalVal)) {
+    console.log(`[Tracking] Duplicate Purchase burst blocked for ${eventId}.`);
+    return { success: true, skipped: true, order_id: eventId };
+  }
   const pkgName = order.package_name || order.product_name || 'খাঁটি খেজুরের গুড়';
   const qty = getEffectiveOrderQty(order);
   const prodId = String(order.package_id || 'kb-pack');
@@ -712,11 +791,14 @@ export async function trackPurchase({ order, siteSettings }) {
   }
 
   // --- 4. Facebook Conversions API (CAPI) Server-Side Transmission ---
+  // Skip direct /api/fb-capi when GTM + Stape sGTM is active, because sGTM already dispatches
+  // server-side CAPI Purchase using the matching GTM event_id; sending a second CAPI call with
+  // a different event_id causes un-deduplicated double Purchase in Events Manager.
   const fbPixelId = siteSettings?.fb_pixel_id?.trim();
   const fbAccessToken = siteSettings?.fb_capi_access_token?.trim();
   const testEventCode = siteSettings?.fb_test_event_code?.trim();
 
-  if (fbPixelId && fbAccessToken) {
+  if (!isGtmActive && fbPixelId && fbAccessToken) {
     try {
       const hashedPhone = await hashSha256(formatPhoneE164(order.phone));
       const hashedName = await hashSha256(order.name?.split(' ')[0] || '');
