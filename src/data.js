@@ -9,7 +9,7 @@ export const WHATSAPP_E164 = '8801318007554'
 
 export const BRAND_IMAGES = {
   logo: '/img/file_00000000bb8c8208935485c59b7b5c83.png',
-  combo990: '/img/combo-990.jpg',
+  combo990: '/img/combo-990.jpg?v=2',
   makerStory: '/img/file_00000000ba2c8208b0aa4b8c2b4fc3c3.png',
   craftVideo: '/img/lv_0_20261109191525.mp4',
   craftVideoPoster: '/img/lv_0_poster.jpg',
@@ -34,7 +34,7 @@ export const combos = [
       { text: 'হাফ কেজি দানাদার গুড়', isFree: false },
       { text: 'হাফ কেজি চকলেট গুড়', isFree: false },
     ],
-    image: '/img/combo-990.jpg',
+    image: '/img/combo-990.jpg?v=2',
     hasImage: true,
     pos: 'center center',
   },
