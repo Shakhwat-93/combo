@@ -41,8 +41,29 @@ import {
   getReturnStatusInfo
 } from '../lib/eshipfirstClient';
 
-export default function OrdersManager({ focusOrderId = null, onClearFocusOrder = null, onOpenCourierDashboard = null }) {
-  const { orders, updateOrderStatus, deleteOrder, showToast, siteSettings } = useCms();
+export default function OrdersManager({
+  mode = 'orders',
+  focusOrderId = null,
+  onClearFocusOrder = null,
+  onOpenCourierDashboard = null
+}) {
+  const isIncompleteMode = mode === 'incomplete';
+  const {
+    orders: regularOrders,
+    incompleteOrders,
+    updateOrderStatus: updateRegularOrderStatus,
+    deleteOrder: deleteRegularOrder,
+    updateIncompleteOrderStatus,
+    deleteIncompleteOrder,
+    convertIncompleteToOrder,
+    showToast,
+    siteSettings
+  } = useCms();
+
+  const orders = isIncompleteMode ? (incompleteOrders || []) : (regularOrders || []);
+  const updateOrderStatus = isIncompleteMode ? updateIncompleteOrderStatus : updateRegularOrderStatus;
+  const deleteOrder = isIncompleteMode ? deleteIncompleteOrder : deleteRegularOrder;
+  const [convertingOrderId, setConvertingOrderId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusTab, setStatusTab] = useState('all');
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -234,13 +255,27 @@ export default function OrdersManager({ focusOrderId = null, onClearFocusOrder =
       setSelectedOrder((prev) => (prev ? { ...prev, status: newStatus } : prev));
     }
 
-    // Automatic Order Submission when confirming an unbooked order
-    if (updated && newStatus === 'confirmed') {
+    // Automatic Order Submission when confirming an unbooked real order (skip for incomplete drafts)
+    if (!isIncompleteMode && updated && newStatus === 'confirmed') {
       const enriched = enrichOrder(ord);
       const alreadyHasCid = Boolean(enriched.consignment_id);
       if (!alreadyHasCid && eshipConfig?.is_enabled && eshipConfig?.auto_submit_on_confirm) {
         await handleSendToEShipFirst({ ...ord, status: 'confirmed' }, false);
       }
+    }
+  };
+
+  const handleConvertIncomplete = async (ord) => {
+    if (!ord || !convertIncompleteToOrder) return;
+    const key = String(ord.order_id || ord.id);
+    setConvertingOrderId(key);
+    try {
+      const res = await convertIncompleteToOrder(ord);
+      if (res?.success) {
+        setSelectedOrder(null);
+      }
+    } finally {
+      setConvertingOrderId(null);
     }
   };
 
@@ -504,34 +539,39 @@ export default function OrdersManager({ focusOrderId = null, onClearFocusOrder =
       <div className="adm-page-header-wrap">
         <div>
           <h2 className="adm-page-main-heading">
-            Orders Management <span className="adm-count-pill">({orders.length})</span>
+            {isIncompleteMode ? 'Incomplete Orders (ইনকমপ্লিট অর্ডার)' : 'Orders Management'}{' '}
+            <span className="adm-count-pill">({orders.length.toLocaleString('en-US')})</span>
           </h2>
           <p className="adm-page-sub-heading">
-            Track customer orders, delivery status, and courier verification.
+            {isIncompleteMode
+              ? 'Abandoned checkouts captured after valid 11-digit phone entry. Real orders automatically remove matching drafts.'
+              : 'Track customer orders, delivery status, and courier verification.'}
           </p>
         </div>
 
-        <button
-          type="button"
-          className="adm-btn adm-btn-primary"
-          onClick={() => setIsCreateModalOpen(true)}
-          style={{
-            background: '#008060',
-            borderColor: '#008060',
-            color: '#ffffff',
-            padding: '9px 18px',
-            fontSize: '13.5px',
-            fontWeight: 800,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            boxShadow: '0 2px 8px rgba(0, 128, 96, 0.25)',
-            cursor: 'pointer'
-          }}
-        >
-          <Plus size={16} />
-          <span>+ Create Order (নতুন অর্ডার)</span>
-        </button>
+        {!isIncompleteMode && (
+          <button
+            type="button"
+            className="adm-btn adm-btn-primary"
+            onClick={() => setIsCreateModalOpen(true)}
+            style={{
+              background: '#008060',
+              borderColor: '#008060',
+              color: '#ffffff',
+              padding: '9px 18px',
+              fontSize: '13.5px',
+              fontWeight: 800,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              boxShadow: '0 2px 8px rgba(0, 128, 96, 0.25)',
+              cursor: 'pointer'
+            }}
+          >
+            <Plus size={16} />
+            <span>+ Create Order (নতুন অর্ডার)</span>
+          </button>
+        )}
       </div>
 
       {/* Filter Tabs & Search Card */}
@@ -1302,6 +1342,31 @@ export default function OrdersManager({ focusOrderId = null, onClearFocusOrder =
                   <span>৳ {modalOrder.total_price}</span>
                 </div>
               </div>
+
+              {/* Convert to Real Order CTA (Incomplete Orders Mode Only) */}
+              {isIncompleteMode && (
+                <div style={{ marginBottom: '12px' }}>
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-primary"
+                    disabled={convertingOrderId === modalKey}
+                    onClick={() => handleConvertIncomplete(modalOrder)}
+                    style={{
+                      width: '100%',
+                      justifyContent: 'center',
+                      background: '#008060',
+                      borderColor: '#008060',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      padding: '10px 16px'
+                    }}
+                  >
+                    {convertingOrderId === modalKey
+                      ? '⏳ Converting to Real Order...'
+                      : '✓ Convert to Confirmed Order (রিয়েল অর্ডারে নিন)'}
+                  </button>
+                </div>
+              )}
 
               {/* Status Update Quick Buttons */}
               <div className="adm-modal-status-grid">

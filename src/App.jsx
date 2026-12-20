@@ -674,6 +674,158 @@ function OrderMemoSection({
   const totalTweenRef = useRef({ val: total })
   const submittingRef = useRef(false)
 
+  // Incomplete Order (Abandoned Checkout) Capture Refs — triggers ONLY on valid 11-digit BD phone
+  const draftKeyRef = useRef(null)
+  if (!draftKeyRef.current && typeof window !== 'undefined') {
+    try {
+      let existingKey = sessionStorage.getItem('mg_checkout_draft_key')
+      if (!existingKey) {
+        existingKey = `draft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+        sessionStorage.setItem('mg_checkout_draft_key', existingKey)
+      }
+      draftKeyRef.current = existingKey
+    } catch {
+      draftKeyRef.current = `draft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    }
+  }
+  const orderCompletedRef = useRef(false)
+  const incompleteTimerRef = useRef(null)
+  const lastIncompleteSigRef = useRef('')
+  const latestDraftBuilderRef = useRef(null)
+
+  const buildIncompletePayload = () => {
+    const normalizedPhone = normalizeBdPhone(form.phone)
+    if (!isValidBdPhone(normalizedPhone)) return null
+
+    const itemsPayload = []
+    const summaryParts = []
+    selectedEntries.forEach(({ opt, qty }) => {
+      itemsPayload.push({
+        id: opt.id,
+        name: opt.label,
+        price: opt.price,
+        quantity: qty,
+        unit: opt.unit,
+        total: opt.price * qty
+      })
+      summaryParts.push(`${opt.label} (${toBn(qty)} ${opt.unit})`)
+    })
+
+    const formattedProductName =
+      summaryParts.join(' + ') || orderOptions[0]?.label || '৫ ধরনের গুড়ের বিশেষ কম্বো (২.৫ কেজি)'
+    const primaryPkgId = selectedEntries[0]?.opt.id || orderOptions[0]?.id || 'gur-combo-990'
+    const effQty = totalCount > 0 ? totalCount : 1
+    const effTotal = total > 0 ? total : (orderOptions[0]?.price || 990)
+
+    return {
+      action: 'upsert',
+      draft_key: draftKeyRef.current,
+      name: form.name.trim(),
+      phone: normalizedPhone,
+      address: form.address.trim(),
+      package_id: primaryPkgId,
+      product_name: formattedProductName,
+      package_name: formattedProductName,
+      quantity: effQty,
+      unit: 'প্যাকেজ',
+      unit_price: Math.round(effTotal / effQty),
+      subtotal: effTotal,
+      delivery_charge: delivery,
+      delivery_fee: delivery,
+      total_price: effTotal,
+      items: itemsPayload
+    }
+  }
+  latestDraftBuilderRef.current = buildIncompletePayload
+
+  // Debounced capture once customer types a valid 11-digit BD phone number
+  useEffect(() => {
+    if (incompleteTimerRef.current) {
+      clearTimeout(incompleteTimerRef.current)
+      incompleteTimerRef.current = null
+    }
+    if (orderCompletedRef.current || submittingRef.current) return
+
+    const payload = buildIncompletePayload()
+    if (!payload) return
+
+    const sig = JSON.stringify([
+      payload.phone,
+      payload.name,
+      payload.address,
+      payload.product_name,
+      payload.quantity,
+      payload.total_price
+    ])
+    if (sig === lastIncompleteSigRef.current) return
+
+    incompleteTimerRef.current = setTimeout(() => {
+      if (orderCompletedRef.current || submittingRef.current) return
+      lastIncompleteSigRef.current = sig
+      fetch('/api/incomplete-orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true
+      }).catch(() => {})
+    }, 2500)
+
+    return () => {
+      if (incompleteTimerRef.current) {
+        clearTimeout(incompleteTimerRef.current)
+      }
+    }
+  }, [form.phone, form.name, form.address, selected])
+
+  // Flush incomplete draft immediately if user leaves / hides tab after typing valid 11-digit phone
+  useEffect(() => {
+    const flushIncompleteDraft = () => {
+      if (orderCompletedRef.current || submittingRef.current) return
+      const payload = latestDraftBuilderRef.current?.()
+      if (!payload) return
+      const sig = JSON.stringify([
+        payload.phone,
+        payload.name,
+        payload.address,
+        payload.product_name,
+        payload.quantity,
+        payload.total_price
+      ])
+      if (sig === lastIncompleteSigRef.current) return
+      lastIncompleteSigRef.current = sig
+
+      try {
+        const json = JSON.stringify(payload)
+        if (navigator.sendBeacon) {
+          const blob = new Blob([json], { type: 'application/json' })
+          navigator.sendBeacon('/api/incomplete-orders', blob)
+        } else {
+          fetch('/api/incomplete-orders', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: json,
+            keepalive: true
+          }).catch(() => {})
+        }
+      } catch {
+        // silent
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushIncompleteDraft()
+      }
+    }
+
+    window.addEventListener('pagehide', flushIncompleteDraft)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('pagehide', flushIncompleteDraft)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [])
+
   useEffect(() => {
     const obj = totalTweenRef.current
     const prefersReduced =
@@ -872,9 +1024,30 @@ function OrderMemoSection({
       setLoading(false)
 
       if (result.success) {
-        if (refreshAll) {
-          try { refreshAll() } catch (err) { /* silent */ }
+        // Mark order completed & immediately clean up any captured incomplete draft
+        orderCompletedRef.current = true
+        if (incompleteTimerRef.current) {
+          clearTimeout(incompleteTimerRef.current)
+          incompleteTimerRef.current = null
         }
+        const resolvedDraftKey = draftKeyRef.current
+        try {
+          sessionStorage.removeItem('mg_checkout_draft_key')
+        } catch {
+          // ignore
+        }
+        fetch('/api/incomplete-orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'resolve',
+            draft_key: resolvedDraftKey,
+            phone: normalizedPhone
+          }),
+          keepalive: true
+        }).catch(() => {})
+
+        // Do NOT call refreshAll() on public storefront — avoids downloading all admin orders on customer checkout
         setForm({ name: '', phone: '', address: '' })
         if (onOrderSuccess) {
           onOrderSuccess(orderPayload)
@@ -1777,7 +1950,7 @@ export default function App() {
   }
 
   return (
-    <CmsProvider>
+    <CmsProvider isAdminView={currentView === 'admin'}>
       {currentView === 'admin' ? (
         <AdminApp onNavigateStore={navigateToStore} />
       ) : currentView === 'success' ? (

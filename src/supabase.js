@@ -22,6 +22,18 @@ export async function submitOrder(orderData) {
       return { success: false, error: error.message }
     }
 
+    // Also resolve any incomplete checkout draft for this phone/draft_key
+    if (orderData?.phone) {
+      try {
+        await supabase
+          .from('incomplete_orders')
+          .delete()
+          .eq('phone', orderData.phone)
+      } catch {
+        // Non-blocking cleanup
+      }
+    }
+
     return { success: true }
   } catch (err) {
     console.error('[Supabase] Exception:', err)

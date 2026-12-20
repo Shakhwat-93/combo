@@ -6,6 +6,7 @@ import {
   Truck,
   Package,
   ClipboardList,
+  Clock,
   RotateCw,
   LogOut,
   ArrowLeft,
@@ -18,7 +19,7 @@ import { useCms } from '../context/CmsContext';
 import './admin.css';
 
 export default function AdminLayout({ activeTab, setActiveTab, onNavigateStore, onLogout, children }) {
-  const { siteSettings, orders, fetchData, showToast } = useCms();
+  const { siteSettings, orders, incompleteOrders, fetchData, showToast } = useCms();
   const [refreshing, setRefreshing] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -35,10 +36,12 @@ export default function AdminLayout({ activeTab, setActiveTab, onNavigateStore, 
   }, [mobileMenuOpen]);
 
   const pendingCount = orders?.filter((o) => o.status === 'pending')?.length || 0;
+  const incompletePendingCount = incompleteOrders?.filter((o) => o.status === 'pending')?.length || 0;
 
   const navItems = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid },
     { id: 'orders', label: 'Orders', icon: ClipboardList, badge: pendingCount > 0 ? pendingCount : null },
+    { id: 'incomplete_orders', label: 'Incomplete Orders', icon: Clock, badge: incompletePendingCount > 0 ? incompletePendingCount : null },
     { id: 'courier_management', label: 'Courier Management', icon: Truck },
     { id: 'courier', label: 'Courier Settings', icon: ShieldCheck },
     { id: 'stock', label: 'Stock', icon: Package },

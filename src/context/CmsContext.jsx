@@ -54,13 +54,17 @@ export const DEFAULT_HOMEPAGE_SECTIONS = [
   { id: 'info', title: 'সেবনের নিয়ম ও তথ্য', sort_order: 10, is_enabled: true }
 ];
 
-export function CmsProvider({ children }) {
+const SITE_SETTINGS_CACHE_KEY = 'mg_site_settings_cache_v1';
+const SITE_SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+export function CmsProvider({ children, isAdminView = false }) {
   const [siteSettings, setSiteSettings] = useState(DEFAULT_SITE_SETTINGS);
   const [themeSettings, setThemeSettings] = useState(DEFAULT_THEME_SETTINGS);
   const [homepageSections, setHomepageSections] = useState(DEFAULT_HOMEPAGE_SECTIONS);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [orders, setOrders] = useState([]);
+  const [incompleteOrders, setIncompleteOrders] = useState([]);
   const [testimonials, setTestimonials] = useState([]);
   const [faqs, setFaqs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -90,13 +94,28 @@ export function CmsProvider({ children }) {
     if (theme.body_font) root.style.setProperty('--body-font', `"${theme.body_font}", sans-serif`);
   }, []);
 
-  // Fetch all CMS data from Supabase
-  const fetchData = useCallback(async () => {
+  // Fetch lightweight public site settings only (used on storefront — ~1KB, cached 5 mins to prevent Egress exhaustion)
+  const fetchPublicSettings = useCallback(async ({ force = false } = {}) => {
     try {
-      setLoading(true);
+      if (!force && typeof sessionStorage !== 'undefined') {
+        const cachedRaw = sessionStorage.getItem(SITE_SETTINGS_CACHE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached?.data && Date.now() - Number(cached.ts || 0) < SITE_SETTINGS_CACHE_TTL_MS) {
+            setSiteSettings(cached.data);
+            if (cached.data.store_name) document.title = cached.data.store_name;
+            setLoading(false);
+            return;
+          }
+        }
+      }
 
-      // 1. Site Settings
-      const { data: sData } = await supabase.from('site_settings').select('*').eq('id', 'general').maybeSingle();
+      const { data: sData } = await supabase
+        .from('site_settings')
+        .select('data')
+        .eq('id', 'general')
+        .maybeSingle();
+
       if (sData?.data) {
         const mergedSettings = { ...DEFAULT_SITE_SETTINGS, ...sData.data };
         if (!mergedSettings.phone_1 || /000000/.test(mergedSettings.phone_1)) {
@@ -110,7 +129,34 @@ export function CmsProvider({ children }) {
         }
         setSiteSettings(mergedSettings);
         if (mergedSettings.store_name) document.title = mergedSettings.store_name;
+        try {
+          sessionStorage.setItem(
+            SITE_SETTINGS_CACHE_KEY,
+            JSON.stringify({ ts: Date.now(), data: mergedSettings })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
       }
+    } catch (err) {
+      console.error('Error fetching public site settings:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Fetch full CMS & Orders data from Supabase (ADMIN PANEL ONLY — never runs for public storefront visitors)
+  const fetchData = useCallback(async () => {
+    if (!isAdminView) {
+      await fetchPublicSettings({ force: true });
+      return;
+    }
+
+    try {
+      setLoading(true);
+
+      // 1. Site Settings (fresh, bypass cache in admin)
+      await fetchPublicSettings({ force: true });
 
       // 2. Theme Settings
       const { data: tData } = await supabase.from('theme_settings').select('*').eq('id', 'theme').maybeSingle();
@@ -144,12 +190,36 @@ export function CmsProvider({ children }) {
         .order('sort_order', { ascending: true });
       if (cData) setCategories(cData);
 
-      // 6. Orders
-      const { data: oData } = await supabase
-        .from('orders')
-        .select('*')
-        .order('created_at', { ascending: false });
+      // Helper to fetch ALL rows beyond Supabase PostgREST's 1,000-row default cap
+      const fetchAllRows = async (table, orderBy = 'created_at') => {
+        const PAGE_SIZE = 1000;
+        let allRows = [];
+        let from = 0;
+        while (true) {
+          const { data, error } = await supabase
+            .from(table)
+            .select('*')
+            .order(orderBy, { ascending: false })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) {
+            if (from === 0) return { data: null, error };
+            break;
+          }
+          if (!data || data.length === 0) break;
+          allRows = allRows.concat(data);
+          if (data.length < PAGE_SIZE) break;
+          from += PAGE_SIZE;
+        }
+        return { data: allRows, error: null };
+      };
+
+      // 6. Orders (paginated to load ALL orders beyond 1,000 — Admin Only)
+      const { data: oData } = await fetchAllRows('orders', 'created_at');
       if (oData) setOrders(oData);
+
+      // 6b. Incomplete Orders (abandoned checkouts — Admin Only)
+      const { data: incData } = await fetchAllRows('incomplete_orders', 'updated_at');
+      if (incData) setIncompleteOrders(incData);
 
       // 7. Testimonials
       const { data: tmData } = await supabase
@@ -170,9 +240,16 @@ export function CmsProvider({ children }) {
     } finally {
       setLoading(false);
     }
-  }, [applyThemeToDom]);
+  }, [applyThemeToDom, fetchPublicSettings, isAdminView]);
 
   useEffect(() => {
+    if (!isAdminView) {
+      // Public storefront: load ONLY lightweight cached site_settings (zero orders fetch, zero Realtime WebSocket)
+      fetchPublicSettings();
+      return;
+    }
+
+    // Admin Panel: load full datasets & subscribe to Realtime updates
     fetchData();
 
     if (supabase) {
@@ -186,13 +263,21 @@ export function CmsProvider({ children }) {
             fetchData();
           }
         )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'incomplete_orders' },
+          (payload) => {
+            console.log('[Realtime] Incomplete orders table updated:', payload);
+            fetchData();
+          }
+        )
         .subscribe();
 
       return () => {
         supabase.removeChannel(channel);
       };
     }
-  }, [fetchData]);
+  }, [isAdminView, fetchData, fetchPublicSettings]);
 
   // Idempotently initialize tracking engines once settings are ready
   useEffect(() => {
@@ -329,6 +414,97 @@ export function CmsProvider({ children }) {
       console.error('Delete order error:', err);
       showToast('অর্ডার ডিলিট করতে সমস্যা হয়েছে', 'error');
       return false;
+    }
+  };
+
+  // MUTATION: Update Incomplete Order Status
+  const updateIncompleteOrderStatus = async (orderId, newStatus) => {
+    try {
+      let query = supabase
+        .from('incomplete_orders')
+        .update({ status: newStatus, updated_at: new Date().toISOString() });
+      if (typeof orderId === 'number' || (!isNaN(orderId) && !String(orderId).startsWith('INC'))) {
+        query = query.eq('id', orderId);
+      } else {
+        query = query.eq('order_id', orderId);
+      }
+      const { error } = await query;
+      if (error) throw error;
+      setIncompleteOrders((prev) =>
+        prev.map((o) => (o.order_id === orderId || o.id === orderId ? { ...o, status: newStatus } : o))
+      );
+      showToast(`ইনকমপ্লিট অর্ডার স্ট্যাটাস "${newStatus}" করা হয়েছে`);
+      return true;
+    } catch (err) {
+      console.error('Update incomplete order status error:', err);
+      showToast('স্ট্যাটাস আপডেট করতে সমস্যা হয়েছে', 'error');
+      return false;
+    }
+  };
+
+  // MUTATION: Delete Incomplete Order
+  const deleteIncompleteOrder = async (orderId) => {
+    try {
+      let query = supabase.from('incomplete_orders').delete();
+      if (typeof orderId === 'number' || (!isNaN(orderId) && !String(orderId).startsWith('INC'))) {
+        query = query.eq('id', orderId);
+      } else {
+        query = query.eq('order_id', orderId);
+      }
+      const { error } = await query;
+      if (error) throw error;
+      setIncompleteOrders((prev) => prev.filter((o) => o.order_id !== orderId && o.id !== orderId));
+      showToast('ইনকমপ্লিট অর্ডার ডিলিট করা হয়েছে');
+      return true;
+    } catch (err) {
+      console.error('Delete incomplete order error:', err);
+      showToast('ইনকমপ্লিট অর্ডার ডিলিট করতে সমস্যা হয়েছে', 'error');
+      return false;
+    }
+  };
+
+  // MUTATION: Convert an Incomplete Order into a Real Confirmed Order (and remove draft)
+  const convertIncompleteToOrder = async (incOrder) => {
+    if (!incOrder) return { success: false, error: 'Invalid incomplete order' };
+    try {
+      const realOrderId = 'MG-' + Date.now().toString(36).toUpperCase();
+      const orderPayload = {
+        order_id: realOrderId,
+        name: incOrder.name?.trim() || 'কাস্টমার (ফোন কনফার্মড)',
+        phone: incOrder.phone,
+        address: incOrder.address?.trim() || 'ফোনে ঠিকানা কনফার্ম করা হবে',
+        package_id: incOrder.package_id || 'gur-combo-990',
+        product_name: incOrder.product_name || incOrder.package_name || '৫ ধরনের গুড়ের বিশেষ কম্বো (২.৫ কেজি)',
+        package_name: incOrder.package_name || incOrder.product_name || '৫ ধরনের গুড়ের বিশেষ কম্বো (২.৫ কেজি)',
+        quantity: incOrder.quantity || 1,
+        unit: incOrder.unit || 'প্যাকেজ',
+        unit_price: incOrder.unit_price || incOrder.total_price || 990,
+        subtotal: incOrder.subtotal || incOrder.total_price || 990,
+        delivery_charge: incOrder.delivery_charge || 0,
+        delivery_fee: incOrder.delivery_fee || 0,
+        total_price: incOrder.total_price || 990,
+        items: Array.isArray(incOrder.items) ? incOrder.items : [],
+        ip_address: incOrder.ip_address || null,
+        notes: incOrder.notes ? `${incOrder.notes} (Converted from Incomplete)` : 'Converted from Incomplete Order',
+        status: 'confirmed'
+      };
+
+      const created = await createManualOrder(orderPayload);
+      if (!created.success) return created;
+
+      // Remove the incomplete record so there is zero duplication
+      await supabase
+        .from('incomplete_orders')
+        .delete()
+        .eq('id', incOrder.id);
+
+      setIncompleteOrders((prev) => prev.filter((o) => o.id !== incOrder.id));
+      showToast('ইনকমপ্লিট অর্ডারটি রিয়েল অর্ডারে কনভার্ট হয়েছে!');
+      return { success: true, order: created.order };
+    } catch (err) {
+      console.error('Convert incomplete order error:', err);
+      showToast('কনভার্ট করতে সমস্যা হয়েছে', 'error');
+      return { success: false, error: err.message };
     }
   };
 
@@ -505,6 +681,7 @@ export function CmsProvider({ children }) {
         products,
         categories,
         orders,
+        incompleteOrders,
         testimonials,
         faqs,
         loading,
@@ -514,6 +691,9 @@ export function CmsProvider({ children }) {
         deleteProduct,
         updateOrderStatus,
         deleteOrder,
+        updateIncompleteOrderStatus,
+        deleteIncompleteOrder,
+        convertIncompleteToOrder,
         createManualOrder,
         updateHomepageSection,
         reorderHomepageSections,
@@ -521,6 +701,7 @@ export function CmsProvider({ children }) {
         deleteTestimonial,
         saveFaq,
         deleteFaq,
+        fetchData,
         refreshAll: fetchData,
         showToast
       }}

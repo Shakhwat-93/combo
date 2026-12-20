@@ -14,6 +14,7 @@ function resolveTabFromPath() {
   const p = window.location.pathname.toLowerCase().replace(/\/+$/, '');
   if (p === '/admin/courier') return 'courier_management';
   if (p === '/admin/settings/courier' || p === '/admin/courier-settings') return 'courier';
+  if (p === '/admin/incomplete-orders') return 'incomplete_orders';
   if (p === '/admin/orders') return 'orders';
   if (p === '/admin/stock') return 'stock';
   if (p === '/admin/pixel') return 'pixel';
@@ -23,6 +24,7 @@ function resolveTabFromPath() {
 const TAB_TO_PATH = {
   overview: '/admin',
   orders: '/admin/orders',
+  incomplete_orders: '/admin/incomplete-orders',
   courier_management: '/admin/courier',
   courier: '/admin/settings/courier',
   stock: '/admin/stock',
@@ -89,8 +91,16 @@ export default function AdminApp({ onNavigateStore }) {
 
       {activeTab === 'orders' && (
         <OrdersManager
+          mode="orders"
           focusOrderId={focusOrderId}
           onClearFocusOrder={() => setFocusOrderId(null)}
+          onOpenCourierDashboard={() => setActiveTab('courier_management')}
+        />
+      )}
+
+      {activeTab === 'incomplete_orders' && (
+        <OrdersManager
+          mode="incomplete"
           onOpenCourierDashboard={() => setActiveTab('courier_management')}
         />
       )}
