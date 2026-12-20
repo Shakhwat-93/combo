@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import {
   Search,
   Filter,
@@ -65,7 +65,10 @@ export default function OrdersManager({
   const deleteOrder = isIncompleteMode ? deleteIncompleteOrder : deleteRegularOrder;
   const [convertingOrderId, setConvertingOrderId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusTab, setStatusTab] = useState('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [copiedOrderId, setCopiedOrderId] = useState(null);
 
@@ -149,7 +152,12 @@ export default function OrdersManager({
   useEffect(() => {
     loadCourierChecks();
     loadEShipFirstData();
-  }, [orders]);
+  }, []);
+
+  // Reset pagination when switching route mode, status tab, search, or page size
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [mode, statusTab, deferredSearchTerm, pageSize]);
 
   // Open specific order when navigated via "View Original Order" from /admin/courier
   useEffect(() => {
@@ -335,20 +343,44 @@ export default function OrdersManager({
     }, 2500);
   };
 
-  const filteredOrders = orders.filter((o) => {
-    const enriched = enrichOrder(o);
-    const q = searchTerm.toLowerCase();
-    const matchesSearch =
-      (enriched.order_id && enriched.order_id.toLowerCase().includes(q)) ||
-      (enriched.consignment_id && String(enriched.consignment_id).toLowerCase().includes(q)) ||
-      (enriched.tracking_code && String(enriched.tracking_code).toLowerCase().includes(q)) ||
-      (enriched.name && enriched.name.toLowerCase().includes(q)) ||
-      (enriched.phone && enriched.phone.includes(q)) ||
-      (enriched.address && enriched.address.toLowerCase().includes(q));
+  // Single-pass memoized status counts (avoids 5 separate full-array scans on every render)
+  const statusCounts = useMemo(() => {
+    const counts = { all: orders.length, pending: 0, confirmed: 0, shipped: 0, delivered: 0, cancelled: 0 };
+    for (let i = 0; i < orders.length; i++) {
+      const st = orders[i]?.status;
+      if (st && counts[st] !== undefined) counts[st] += 1;
+    }
+    return counts;
+  }, [orders]);
 
-    const matchesStatus = statusTab === 'all' ? true : enriched.status === statusTab;
-    return matchesSearch && matchesStatus;
-  });
+  // Memoized filtered orders
+  const filteredOrders = useMemo(() => {
+    const q = deferredSearchTerm.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusTab !== 'all' && o.status !== statusTab) return false;
+      if (!q) return true;
+      const key = String(o.order_id || o.id);
+      const parcel = eshipParcelsMap[key];
+      const cid = parcel?.consignment_id || o.consignment_id;
+      const tracking = parcel?.tracking_code || o.tracking_code;
+      return (
+        (o.order_id && o.order_id.toLowerCase().includes(q)) ||
+        (cid && String(cid).toLowerCase().includes(q)) ||
+        (tracking && String(tracking).toLowerCase().includes(q)) ||
+        (o.name && o.name.toLowerCase().includes(q)) ||
+        (o.phone && o.phone.includes(q)) ||
+        (o.address && o.address.toLowerCase().includes(q))
+      );
+    });
+  }, [orders, statusTab, deferredSearchTerm, eshipParcelsMap]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredOrders.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (safePage - 1) * pageSize;
+  const paginatedOrders = useMemo(
+    () => filteredOrders.slice(pageStartIndex, pageStartIndex + pageSize),
+    [filteredOrders, pageStartIndex, pageSize]
+  );
 
   // Checkbox selection & bulk print handlers
   const toggleSelectOrder = (id) => {
@@ -362,10 +394,20 @@ export default function OrdersManager({
   };
 
   const handleSelectAll = () => {
-    if (filteredOrders.length > 0 && selectedOrderIds.size === filteredOrders.length) {
-      setSelectedOrderIds(new Set());
+    const pageIds = paginatedOrders.map((o) => String(o.order_id || o.id));
+    const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedOrderIds.has(id));
+    if (allPageSelected) {
+      setSelectedOrderIds((prev) => {
+        const next = new Set(prev);
+        pageIds.forEach((id) => next.delete(id));
+        return next;
+      });
     } else {
-      setSelectedOrderIds(new Set(filteredOrders.map((o) => String(o.order_id || o.id))));
+      setSelectedOrderIds((prev) => {
+        const next = new Set(prev);
+        pageIds.forEach((id) => next.add(id));
+        return next;
+      });
     }
   };
 
@@ -580,12 +622,12 @@ export default function OrdersManager({
           {/* Scrollable Filter Tabs */}
           <div className="adm-filter-tabs-scroll">
             {[
-              { id: 'all', label: `All (${orders.length})` },
-              { id: 'pending', label: `Pending (${orders.filter((o) => o.status === 'pending').length})` },
-              { id: 'confirmed', label: `Confirmed (${orders.filter((o) => o.status === 'confirmed').length})` },
-              { id: 'shipped', label: `Shipped (${orders.filter((o) => o.status === 'shipped').length})` },
-              { id: 'delivered', label: `Delivered (${orders.filter((o) => o.status === 'delivered').length})` },
-              { id: 'cancelled', label: `Cancelled (${orders.filter((o) => o.status === 'cancelled').length})` }
+              { id: 'all', label: `All (${statusCounts.all.toLocaleString('en-US')})` },
+              { id: 'pending', label: `Pending (${statusCounts.pending.toLocaleString('en-US')})` },
+              { id: 'confirmed', label: `Confirmed (${statusCounts.confirmed.toLocaleString('en-US')})` },
+              { id: 'shipped', label: `Shipped (${statusCounts.shipped.toLocaleString('en-US')})` },
+              { id: 'delivered', label: `Delivered (${statusCounts.delivered.toLocaleString('en-US')})` },
+              { id: 'cancelled', label: `Cancelled (${statusCounts.cancelled.toLocaleString('en-US')})` }
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -631,10 +673,13 @@ export default function OrdersManager({
                       <input
                         type="checkbox"
                         className="adm-checkbox"
-                        checked={filteredOrders.length > 0 && selectedOrderIds.size === filteredOrders.length}
+                        checked={
+                          paginatedOrders.length > 0 &&
+                          paginatedOrders.every((o) => selectedOrderIds.has(String(o.order_id || o.id)))
+                        }
                         onChange={handleSelectAll}
-                        title={selectedOrderIds.size === filteredOrders.length ? 'Deselect All' : 'Select All'}
-                        aria-label="Select all orders"
+                        title="Select / Deselect current page"
+                        aria-label="Select all orders on this page"
                       />
                     </th>
                     <th className="th-order-id">Order ID</th>
@@ -648,7 +693,7 @@ export default function OrdersManager({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredOrders.map((rawOrd) => {
+                  {paginatedOrders.map((rawOrd) => {
                     const ord = enrichOrder(rawOrd);
                     const isSelected = selectedOrderIds.has(String(ord.order_id || ord.id));
                     const isPrinted = isOrderPrinted(ord.order_id || ord.id);
@@ -816,7 +861,7 @@ export default function OrdersManager({
             {/* 2. MOBILE ORDER CARDS (< 768px)                               */}
             {/* ============================================================ */}
             <div className="adm-mobile-cards-list">
-              {filteredOrders.map((rawOrd) => {
+              {paginatedOrders.map((rawOrd) => {
                 const ord = enrichOrder(rawOrd);
                 const isSelected = selectedOrderIds.has(String(ord.order_id || ord.id));
                 const isPrinted = isOrderPrinted(ord.order_id || ord.id);
@@ -976,6 +1021,78 @@ export default function OrdersManager({
                 );
               })}
             </div>
+
+            {/* 3. FAST PAGINATION BAR (Keeps DOM light & route transitions instant) */}
+            {filteredOrders.length > 0 && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  padding: '14px 16px',
+                  borderTop: '1px solid #e5e7eb',
+                  background: '#fafafa'
+                }}
+              >
+                <div style={{ fontSize: '13px', color: '#475569', fontWeight: 500 }}>
+                  Showing{' '}
+                  <strong>{(pageStartIndex + 1).toLocaleString('en-US')}</strong>–
+                  <strong>{Math.min(pageStartIndex + pageSize, filteredOrders.length).toLocaleString('en-US')}</strong>{' '}
+                  of <strong>{filteredOrders.length.toLocaleString('en-US')}</strong>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <select
+                    aria-label="Orders per page"
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value))}
+                    style={{
+                      padding: '5px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #cbd5e1',
+                      background: '#fff',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      color: '#334155'
+                    }}
+                  >
+                    <option value={25}>25 / page</option>
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-sm"
+                    disabled={safePage <= 1}
+                    onClick={() => {
+                      setCurrentPage((p) => Math.max(1, p - 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                  >
+                    ← Prev
+                  </button>
+
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', padding: '0 6px' }}>
+                    Page {safePage} / {totalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    className="adm-btn adm-btn-sm"
+                    disabled={safePage >= totalPages}
+                    onClick={() => {
+                      setCurrentPage((p) => Math.min(totalPages, p + 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

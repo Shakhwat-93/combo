@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, startTransition } from 'react';
 import AdminLayout from './AdminLayout';
 import AdminLogin from './components/AdminLogin';
 import { isAuthenticated, logout } from './authService';
@@ -46,12 +46,14 @@ export default function AdminApp({ onNavigateStore }) {
   }, []);
 
   const setActiveTab = useCallback((nextTab) => {
-    setActiveTabState(nextTab);
-    if (nextTab !== 'orders') setFocusOrderId(null);
     const targetPath = TAB_TO_PATH[nextTab] || '/admin';
     if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
+    startTransition(() => {
+      setActiveTabState(nextTab);
+      if (nextTab !== 'orders') setFocusOrderId(null);
+    });
   }, []);
 
   const handleViewOriginalOrder = useCallback((orderId) => {
