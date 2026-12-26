@@ -1290,6 +1290,7 @@
   border: 1px solid #a7f3d0;
 }
 
+.adm-modal-status-btn.processing,
 .adm-modal-status-btn.shipped {
   background: #eff6ff;
   color: #1e40af;

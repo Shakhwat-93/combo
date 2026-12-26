@@ -39,10 +39,11 @@ export default function CreateOrderModal({
   const [paymentMethod, setPaymentMethod] = useState('cod');
   const [notes, setNotes] = useState('');
 
-  // Selected Items State: array of { id, name, price, quantity, unit }
-  const [selectedItems, setSelectedItems] = useState(() => {
-    // Default to best seller combo pack
-    const defaultCombo = orderOptions.find((o) => o.isCombo) || orderOptions[0];
+  const getDefaultComboItems = () => {
+    const defaultCombo =
+      orderOptions.find((o) => o.id === 'gur-combo-990') ||
+      orderOptions.find((o) => o.isCombo) ||
+      orderOptions[0];
     return defaultCombo
       ? [
           {
@@ -55,11 +56,16 @@ export default function CreateOrderModal({
           }
         ]
       : [];
-  });
+  };
 
-  const [deliveryCharge, setDeliveryCharge] = useState(0); // Combo default is free shipping
+  // Selected Items State: auto-select 990 combo by default
+  const [selectedItems, setSelectedItems] = useState(getDefaultComboItems);
+
+  const [deliveryCharge, setDeliveryCharge] = useState(0); // Free delivery auto-selected by default
   const [discount, setDiscount] = useState(0);
-  const [catalogSelectId, setCatalogSelectId] = useState(orderOptions[0]?.id || '');
+  const [catalogSelectId, setCatalogSelectId] = useState(
+    orderOptions.find((o) => o.id === 'gur-combo-990')?.id || orderOptions[0]?.id || ''
+  );
 
   // Custom Manual Product State
   const [itemAddMode, setItemAddMode] = useState('catalog'); // 'catalog' | 'custom'
@@ -319,12 +325,16 @@ export default function CreateOrderModal({
     }
   };
 
-  // Reset form for next order
+  // Reset form for next order (auto-select Free Delivery & 990 Combo again)
   const handleResetForNew = () => {
     setCustomerName('');
     setPhone('');
     setAddress('');
     setNotes('');
+    setSelectedItems(getDefaultComboItems());
+    setDeliveryCharge(0);
+    setDiscount(0);
+    setOrderStatus('confirmed');
     setCreatedOrder(null);
     setErrors({});
   };
@@ -480,6 +490,13 @@ export default function CreateOrderModal({
                   <div className="com-pill-row">
                     <button
                       type="button"
+                      className={`com-pill-btn ${deliveryCharge === 0 ? 'active' : ''}`}
+                      onClick={() => setDeliveryPreset(0)}
+                    >
+                      Free Delivery (০৳)
+                    </button>
+                    <button
+                      type="button"
                       className={`com-pill-btn ${area === 'inside_dhaka' && deliveryCharge === 80 ? 'active' : ''}`}
                       onClick={() => setDeliveryPreset(80, 'inside_dhaka')}
                     >
@@ -491,13 +508,6 @@ export default function CreateOrderModal({
                       onClick={() => setDeliveryPreset(120, 'outside_dhaka')}
                     >
                       Outside Dhaka (১২০৳)
-                    </button>
-                    <button
-                      type="button"
-                      className={`com-pill-btn ${deliveryCharge === 0 ? 'active' : ''}`}
-                      onClick={() => setDeliveryPreset(0)}
-                    >
-                      Free Delivery (০৳)
                     </button>
                   </div>
                 </div>
@@ -862,8 +872,7 @@ export default function CreateOrderModal({
                     >
                       <option value="confirmed">Confirmed (কনফার্ম)</option>
                       <option value="pending">Pending (পেন্ডিং)</option>
-                      <option value="processing">Processing</option>
-                      <option value="shipped">Shipped</option>
+                      <option value="processing">Processing (প্রসেসিং)</option>
                     </select>
                   </div>
 

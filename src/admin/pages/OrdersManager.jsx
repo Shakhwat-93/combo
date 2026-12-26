@@ -343,12 +343,23 @@ export default function OrdersManager({
     }, 2500);
   };
 
-  // Single-pass memoized status counts (avoids 5 separate full-array scans on every render)
+  // Single-pass memoized status counts:
+  // - 'all' EXCLUDES pending orders (pending orders only appear under the Pending tab)
+  // - 'processing' includes processing (and any legacy shipped) orders
   const statusCounts = useMemo(() => {
-    const counts = { all: orders.length, pending: 0, confirmed: 0, shipped: 0, delivered: 0, cancelled: 0 };
+    const counts = { all: 0, pending: 0, confirmed: 0, processing: 0, delivered: 0, cancelled: 0 };
     for (let i = 0; i < orders.length; i++) {
-      const st = orders[i]?.status;
-      if (st && counts[st] !== undefined) counts[st] += 1;
+      const st = orders[i]?.status || 'pending';
+      if (st === 'pending') {
+        counts.pending += 1;
+      } else {
+        counts.all += 1;
+        if (st === 'processing' || st === 'shipped') {
+          counts.processing += 1;
+        } else if (counts[st] !== undefined) {
+          counts[st] += 1;
+        }
+      }
     }
     return counts;
   }, [orders]);
@@ -357,7 +368,14 @@ export default function OrdersManager({
   const filteredOrders = useMemo(() => {
     const q = deferredSearchTerm.trim().toLowerCase();
     return orders.filter((o) => {
-      if (statusTab !== 'all' && o.status !== statusTab) return false;
+      const st = o.status || 'pending';
+      if (statusTab === 'all') {
+        if (st === 'pending') return false;
+      } else if (statusTab === 'processing') {
+        if (st !== 'processing' && st !== 'shipped') return false;
+      } else if (st !== statusTab) {
+        return false;
+      }
       if (!q) return true;
       const key = String(o.order_id || o.id);
       const parcel = eshipParcelsMap[key];
@@ -625,7 +643,7 @@ export default function OrdersManager({
               { id: 'all', label: `All (${statusCounts.all.toLocaleString('en-US')})` },
               { id: 'pending', label: `Pending (${statusCounts.pending.toLocaleString('en-US')})` },
               { id: 'confirmed', label: `Confirmed (${statusCounts.confirmed.toLocaleString('en-US')})` },
-              { id: 'shipped', label: `Shipped (${statusCounts.shipped.toLocaleString('en-US')})` },
+              { id: 'processing', label: `Processing (${statusCounts.processing.toLocaleString('en-US')})` },
               { id: 'delivered', label: `Delivered (${statusCounts.delivered.toLocaleString('en-US')})` },
               { id: 'cancelled', label: `Cancelled (${statusCounts.cancelled.toLocaleString('en-US')})` }
             ].map((tab) => (
@@ -793,7 +811,6 @@ export default function OrdersManager({
                             <option value="pending">Pending</option>
                             <option value="confirmed">Confirmed</option>
                             <option value="processing">Processing</option>
-                            <option value="shipped">Shipped</option>
                             <option value="delivered">Delivered</option>
                             <option value="cancelled">Cancelled</option>
                           </select>
@@ -927,7 +944,6 @@ export default function OrdersManager({
                           <option value="pending">Pending</option>
                           <option value="confirmed">Confirmed</option>
                           <option value="processing">Processing</option>
-                          <option value="shipped">Shipped</option>
                           <option value="delivered">Delivered</option>
                           <option value="cancelled">Cancelled</option>
                         </select>
@@ -1497,10 +1513,10 @@ export default function OrdersManager({
                 </button>
                 <button
                   type="button"
-                  className="adm-btn adm-modal-status-btn shipped"
-                  onClick={() => handleOrderStatusChange(modalOrder, 'shipped')}
+                  className="adm-btn adm-modal-status-btn processing"
+                  onClick={() => handleOrderStatusChange(modalOrder, 'processing')}
                 >
-                  🚚 Mark Shipped
+                  ⚙️ Mark Processing
                 </button>
                 <button
                   type="button"
